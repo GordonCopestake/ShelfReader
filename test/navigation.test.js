@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { classifyPageGesture } from '../public/navigation.js';
+import { bookIdFromHash, classifyPageGesture, classifyReaderKey, isInteractiveTarget, isSingleTouchStart, nextProgressRevisionValue } from '../public/navigation.js';
 
 const gesture = (overrides = {}) => ({
   startX: 160,
@@ -28,4 +28,39 @@ test('vertical, short, slow, and malformed gestures are ignored', () => {
   assert.equal(classifyPageGesture(gesture({ startX: 180, endX: 150 })), null);
   assert.equal(classifyPageGesture(gesture({ startX: 280, endX: 50, durationMs: 1500 })), null);
   assert.equal(classifyPageGesture(gesture({ width: 0 })), null);
+});
+
+test('interactive targets are excluded from global reader shortcuts', () => {
+  assert.equal(isInteractiveTarget({ closest: () => ({}) }), true);
+  assert.equal(isInteractiveTarget({ closest: () => null }), false);
+  assert.equal(isInteractiveTarget(null), false);
+  let selector;
+  isInteractiveTarget({ closest: (value) => { selector = value; return null; } });
+  assert.match(selector, /audio, video/);
+});
+
+test('reader keyboard commands preserve Escape for interactive controls', () => {
+  assert.equal(classifyReaderKey(' ', false), 'next');
+  assert.equal(classifyReaderKey(' ', true), null);
+  assert.equal(classifyReaderKey('ArrowLeft', true), null);
+  assert.equal(classifyReaderKey('Escape', true), 'escape');
+  assert.equal(classifyReaderKey('a', false), null);
+});
+
+test('book routes are recognized without treating the library as a book route', () => {
+  assert.equal(bookIdFromHash('#/book/abcdef1234'), 'abcdef1234');
+  assert.equal(bookIdFromHash(''), null);
+  assert.equal(bookIdFromHash('#/settings'), null);
+});
+
+test('progress revisions are monotonic and use writer slots to avoid cross-tab collisions', () => {
+  assert.equal(nextProgressRevisionValue(10, 1000, 20), 1000020);
+  assert.equal(nextProgressRevisionValue(1000020, 1000, 20), 1000021);
+  assert.notEqual(nextProgressRevisionValue(0, 1000, 20), nextProgressRevisionValue(0, 1000, 21));
+});
+
+test('page gestures start only when exactly one touch is active', () => {
+  assert.equal(isSingleTouchStart({ touches: [{}], changedTouches: [{}] }), true);
+  assert.equal(isSingleTouchStart({ touches: [{}, {}], changedTouches: [{}] }), false);
+  assert.equal(isSingleTouchStart({ touches: [{}, {}], changedTouches: [{}, {}] }), false);
 });

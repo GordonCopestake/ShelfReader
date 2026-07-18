@@ -1,9 +1,36 @@
 import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 
+const MAX_SCAN_CONCURRENCY = 8;
+const fingerprintCache = new Map();
+
 export function bookId(relativePath) {
   return createHash('sha256').update(relativePath).digest('hex').slice(0, 24);
+}
+
+export function bookFingerprint(contents) {
+  return createHash('sha256').update(contents).digest('hex').slice(0, 24);
+}
+
+async function hashFile(filename) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(filename)) hash.update(chunk);
+  return hash.digest('hex').slice(0, 24);
+}
+
+function fingerprintMetadata(info) {
+  return [info.size, info.mtimeMs, info.ctimeMs, info.ino].join(':');
+}
+
+async function fingerprintFile(filename, info, filesystem) {
+  const metadata = fingerprintMetadata(info);
+  const cached = fingerprintCache.get(filename);
+  if (cached?.metadata === metadata) return cached.fingerprint;
+  const fingerprint = await filesystem.fingerprint(filename);
+  fingerprintCache.set(filename, { metadata, fingerprint });
+  return fingerprint;
 }
 
 export function titleFromFilename(filename) {
@@ -11,7 +38,7 @@ export function titleFromFilename(filename) {
     .replace(/[._]+/g, ' ')
     .replace(/\s+-\s+/g, ' — ')
     .replace(/\s+/g, ' ')
-    .trim();
+    .trim() || 'Untitled';
 }
 
 export function bookStatus(progress) {
@@ -32,32 +59,71 @@ export function sortLibraryBooks(books) {
   });
 }
 
-async function walk(directory, root, output) {
-  const entries = await readdir(directory, { withFileTypes: true });
-  await Promise.all(entries.map(async (entry) => {
-    const absolute = path.join(directory, entry.name);
-    if (entry.isDirectory()) {
-      await walk(absolute, root, output);
-    } else if (entry.isFile() && path.extname(entry.name).toLowerCase() === '.epub') {
+async function walk(root, output, filesystem) {
+  const directories = [root];
+  const epubFiles = [];
+  while (directories.length) {
+    const directory = directories.pop();
+    let entries;
+    try {
+      entries = await filesystem.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT' && directory !== root) continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      const absolute = path.join(directory, entry.name);
+      if (entry.isDirectory()) {
+        directories.push(absolute);
+      } else if (entry.isFile() && path.extname(entry.name).toLowerCase() === '.epub') {
+        epubFiles.push({ absolute, filename: entry.name });
+      }
+    }
+  }
+
+  let nextFile = 0;
+  async function inspectFiles() {
+    while (nextFile < epubFiles.length) {
+      const { absolute, filename } = epubFiles[nextFile];
+      nextFile += 1;
       const relativePath = path.relative(root, absolute);
-      const info = await stat(absolute);
+      let info;
+      try {
+        info = await filesystem.stat(absolute);
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        throw error;
+      }
+      let fingerprint;
+      try {
+        fingerprint = await fingerprintFile(absolute, info, filesystem);
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        throw error;
+      }
       output.push({
         id: bookId(relativePath),
-        title: titleFromFilename(entry.name),
-        filename: entry.name,
+        title: titleFromFilename(filename),
+        filename,
         relativePath,
         absolutePath: absolute,
         size: info.size,
-        modifiedAt: info.mtime.toISOString()
+        modifiedAt: info.mtime.toISOString(),
+        fingerprint
       });
     }
-  }));
+  }
+  const workers = Array.from(
+    { length: Math.min(MAX_SCAN_CONCURRENCY, epubFiles.length) },
+    () => inspectFiles()
+  );
+  await Promise.all(workers);
 }
 
-export async function scanLibrary(root) {
+export async function scanLibrary(root, filesystem = { readdir, stat, fingerprint: hashFile }) {
   const books = [];
   try {
-    await walk(root, root, books);
+    await walk(root, books, filesystem);
   } catch (error) {
     if (error.code === 'ENOENT') return [];
     throw error;

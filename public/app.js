@@ -1,9 +1,13 @@
-import { classifyPageGesture } from './navigation.js?v=20260718-14';
+import { bookIdFromHash, classifyPageGesture, classifyReaderKey, isInteractiveTarget, isSingleTouchStart, nextProgressRevisionValue } from './navigation.js?v=20260718-21';
 
 const THEMES = new Set(['paper', 'sepia', 'dark']);
 const FONTS = new Set(['publisher', 'serif', 'sans']);
 const MIN_FONT_SIZE = 80;
 const MAX_FONT_SIZE = 250;
+const PROGRESS_SAVE_TIMEOUT_MS = 5000;
+const CLOSE_SAVE_WAIT_MS = 1500;
+const PROGRESS_RETRY_BASE_MS = 1000;
+const PROGRESS_RETRY_MAX_MS = 30000;
 const READING_THEMES = {
   paper: { color: '#25231f', background: '#fbf8f1', link: '#a8432c' },
   sepia: { color: '#332d23', background: '#efe3c8', link: '#8c3e29' },
@@ -15,11 +19,57 @@ const FONT_FAMILIES = {
 };
 const SCALABLE_TEXT = 'body, p, div, span, li, a, td, th, blockquote, figcaption, h1, h2, h3, h4, h5, h6';
 const baseFontSizes = new WeakMap();
-const pageClickDocuments = new WeakSet();
+const interactiveDocuments = new WeakSet();
+const contentFrames = new WeakMap();
+const volatileStorage = new Map();
+const progressRevisionSlot = globalThis.crypto?.getRandomValues
+  ? globalThis.crypto.getRandomValues(new Uint16Array(1))[0] % 1000
+  : Math.floor(Math.random() * 1000);
+
+function readStorage(key) {
+  if (volatileStorage.has(key)) return volatileStorage.get(key);
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorage(key, value) {
+  const storedValue = String(value);
+  volatileStorage.set(key, storedValue);
+  try {
+    localStorage.setItem(key, storedValue);
+  } catch {
+    // Preferences and progress revisions remain available for this page session.
+  }
+}
+
+function getProgressClientId() {
+  const stored = readStorage('reader-progress-client-id');
+  if (stored) return stored;
+  const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  writeStorage('reader-progress-client-id', id);
+  return id;
+}
+
+function nextProgressRevision(bookId) {
+  const key = `reader-progress-revision:${bookId}`;
+  const current = Number.parseInt(readStorage(key), 10);
+  const revision = nextProgressRevisionValue(current, Date.now(), progressRevisionSlot);
+  writeStorage(key, revision);
+  return revision;
+}
+
+const progressPageId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+const PROGRESS_CLIENT_ID = `${getProgressClientId()}:${progressPageId}`;
 
 const elements = {
   libraryView: document.querySelector('#library-view'),
   readerView: document.querySelector('#reader-view'),
+  readerHeader: document.querySelector('.reader-header'),
+  readerShell: document.querySelector('#reader-shell'),
+  readerFooter: document.querySelector('.reader-footer'),
   grid: document.querySelector('#book-grid'),
   empty: document.querySelector('#empty-state'),
   summary: document.querySelector('#library-summary'),
@@ -27,8 +77,6 @@ const elements = {
   refresh: document.querySelector('#refresh-button'),
   template: document.querySelector('#book-card-template'),
   back: document.querySelector('#back-button'),
-  previous: document.querySelector('#previous-page'),
-  next: document.querySelector('#next-page'),
   footerPrevious: document.querySelector('#footer-previous-page'),
   footerNext: document.querySelector('#footer-next-page'),
   viewer: document.querySelector('#viewer'),
@@ -57,6 +105,7 @@ const elements = {
 
 const state = {
   books: [],
+  libraryLoadVersion: 0,
   filter: 'all',
   query: '',
   book: null,
@@ -64,27 +113,41 @@ const state = {
   locationsReady: false,
   activeBook: null,
   saveTimer: null,
+  saveInFlight: null,
+  saveInFlightRecord: null,
+  saveRetryTimers: new Map(),
+  saveRetryAttempts: new Map(),
+  progressVersions: new Map(),
+  conflictReloads: new Set(),
   resizeTimer: null,
   readerSize: null,
-  pendingProgress: null,
+  pendingProgress: new Map(),
   pageTurnLocked: false,
   openVersion: 0,
-  theme: THEMES.has(localStorage.getItem('reader-theme')) ? localStorage.getItem('reader-theme') : 'paper',
-  font: FONTS.has(localStorage.getItem('reader-font')) ? localStorage.getItem('reader-font') : 'publisher',
-  fontSize: Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Number.parseInt(localStorage.getItem('reader-font-size'), 10) || 100))
+  theme: THEMES.has(readStorage('reader-theme')) ? readStorage('reader-theme') : 'paper',
+  font: FONTS.has(readStorage('reader-font')) ? readStorage('reader-font') : 'publisher',
+  fontSize: Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Number.parseInt(readStorage('reader-font-size'), 10) || 100))
 };
 
 let gestureStart = null;
+let gestureCancelled = false;
 let ignoreGestureClickUntil = 0;
 
 async function api(url, options) {
   const response = await fetch(url, options);
-  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `Request failed (${response.status})`);
-  return response.json();
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(payload.error || `Request failed (${response.status})`);
+    error.status = response.status;
+    error.payload = payload;
+    throw error;
+  }
+  return payload;
 }
 
 function initials(title) {
   const words = title.split(/\s+/).filter(Boolean);
+  if (!words.length) return 'UT';
   return (words.length === 1 ? words[0].slice(0, 2) : `${words[0][0]}${words.at(-1)[0]}`).toUpperCase();
 }
 
@@ -120,17 +183,20 @@ function renderLibrary() {
 }
 
 async function loadLibrary(refresh = false) {
+  const loadVersion = ++state.libraryLoadVersion;
   elements.refresh.disabled = true;
   elements.summary.textContent = 'Scanning library…';
   try {
     const result = await api(`/api/books${refresh ? '?refresh=1' : ''}`);
+    if (loadVersion !== state.libraryLoadVersion) return;
     state.books = result.books;
     renderLibrary();
   } catch (error) {
+    if (loadVersion !== state.libraryLoadVersion) return;
     elements.summary.textContent = error.message;
     elements.empty.hidden = false;
   } finally {
-    elements.refresh.disabled = false;
+    if (loadVersion === state.libraryLoadVersion) elements.refresh.disabled = false;
   }
 }
 
@@ -179,7 +245,8 @@ function applyDocumentTheme(document) {
     document.head.append(style);
   }
   style.textContent = `
-    html, body { color: ${theme.color} !important; background: ${theme.background} !important; }
+    html, body { background: ${theme.background} !important; }
+    ${SCALABLE_TEXT} { color: ${theme.color} !important; }
     a:link { color: ${theme.link} !important; }
   `;
 }
@@ -201,13 +268,13 @@ function applyReadingPreferences(redisplay = false) {
   if (redisplay) scheduleReaderResize(true);
 }
 
-function closeBook() {
+async function closeBook() {
   state.openVersion += 1;
   clearTimeout(state.saveTimer);
   clearTimeout(state.resizeTimer);
   state.resizeTimer = null;
   state.readerSize = null;
-  if (state.pendingProgress) persistProgress(true);
+  const finalSave = state.pendingProgress.size || state.saveInFlight ? persistAllProgress(true) : null;
   state.rendition?.destroy();
   state.book?.destroy();
   state.rendition = null;
@@ -218,45 +285,167 @@ function closeBook() {
   setPageControlsDisabled(false);
   gestureStart = null;
   elements.viewer.replaceChildren();
-  closeContents();
-  closeSettings();
+  closeContents(false);
+  closeSettings(false);
+  if (!finalSave) return;
+  let timeout;
+  const completed = await Promise.race([
+    finalSave.then(() => true),
+    new Promise((resolve) => { timeout = setTimeout(() => resolve(false), CLOSE_SAVE_WAIT_MS); })
+  ]);
+  clearTimeout(timeout);
+  if (!completed) {
+    void finalSave.then(() => setTimeout(() => {
+      if (elements.readerView.hidden) loadLibrary();
+    }));
+  }
 }
 
-async function persistProgress(keepalive = false) {
-  if (!state.activeBook || !state.pendingProgress) return;
-  const bookId = state.activeBook.id;
-  const progress = state.pendingProgress;
-  state.pendingProgress = null;
+function requestProgressSave(pending, { keepalive = false, signal } = {}) {
+  const { bookId, ...progress } = pending;
+  return api(`/api/books/${bookId}/progress`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...progress,
+      baseVersion: state.progressVersions.get(bookId) ?? 0
+    }),
+    keepalive,
+    signal
+  });
+}
+
+function handleProgressConflict(pending, error) {
+  clearProgressRetry(pending.bookId);
+  state.pendingProgress.delete(pending.bookId);
+  if (state.activeBook?.id !== pending.bookId || state.conflictReloads.has(pending.bookId)) return;
+  state.conflictReloads.add(pending.bookId);
+  elements.loading.classList.remove('hidden');
+  elements.loadingSpinner.hidden = false;
+  elements.loadingMessage.textContent = `${error.message}. Reloading the latest reading position…`;
+  setTimeout(async () => {
+    state.conflictReloads.delete(pending.bookId);
+    if (state.activeBook?.id !== pending.bookId) return;
+    await loadLibrary(true);
+    if (state.activeBook?.id === pending.bookId) await openBook(pending.bookId);
+  }, 0);
+}
+
+function restorePendingProgress(pending) {
+  const existing = state.pendingProgress.get(pending.bookId);
+  if (!existing || existing.revision < pending.revision) state.pendingProgress.set(pending.bookId, pending);
+}
+
+function clearProgressRetry(bookId) {
+  clearTimeout(state.saveRetryTimers.get(bookId));
+  state.saveRetryTimers.delete(bookId);
+  state.saveRetryAttempts.delete(bookId);
+}
+
+function scheduleProgressRetry(bookId) {
+  if (state.saveRetryTimers.has(bookId)) return;
+  const attempt = (state.saveRetryAttempts.get(bookId) ?? 0) + 1;
+  state.saveRetryAttempts.set(bookId, attempt);
+  const delay = Math.min(PROGRESS_RETRY_BASE_MS * (2 ** (attempt - 1)), PROGRESS_RETRY_MAX_MS);
+  const timer = setTimeout(() => {
+    state.saveRetryTimers.delete(bookId);
+    void persistProgress(bookId);
+  }, delay);
+  state.saveRetryTimers.set(bookId, timer);
+}
+
+async function persistProgress(bookId, keepalive = false) {
+  while (state.saveInFlight) await state.saveInFlight.catch(() => {});
+  const pending = state.pendingProgress.get(bookId);
+  if (!pending) return true;
+  state.pendingProgress.delete(bookId);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PROGRESS_SAVE_TIMEOUT_MS);
+  const save = requestProgressSave(pending, { keepalive, signal: controller.signal });
+  state.saveInFlight = save;
+  state.saveInFlightRecord = pending;
   try {
-    await api(`/api/books/${bookId}/progress`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(progress),
-      keepalive
-    });
+    const result = await save;
+    const positionVersion = result.progress?.positionVersion;
+    if (Number.isSafeInteger(positionVersion)) state.progressVersions.set(bookId, positionVersion);
+    clearProgressRetry(bookId);
   } catch (error) {
+    if (error.status === 409) {
+      handleProgressConflict(pending, error);
+      return false;
+    }
+    restorePendingProgress(pending);
+    scheduleProgressRetry(bookId);
     console.error('Could not save reading position', error);
+    return false;
+  } finally {
+    clearTimeout(timeout);
+    if (state.saveInFlight === save) state.saveInFlight = null;
+    if (state.saveInFlightRecord === pending) state.saveInFlightRecord = null;
+  }
+  return true;
+}
+
+async function persistAllProgress(keepalive = false) {
+  while (state.saveInFlight) await state.saveInFlight.catch(() => {});
+  const bookIds = [...state.pendingProgress.keys()];
+  for (const bookId of bookIds) await persistProgress(bookId, keepalive);
+}
+
+function flushPendingProgress() {
+  clearTimeout(state.saveTimer);
+  for (const timer of state.saveRetryTimers.values()) clearTimeout(timer);
+  state.saveRetryTimers.clear();
+  const pendingRecords = [...state.pendingProgress.values()];
+  if (state.saveInFlightRecord) pendingRecords.push(state.saveInFlightRecord);
+  state.pendingProgress.clear();
+  const uniqueRecords = new Map(pendingRecords.map((pending) => [`${pending.bookId}:${pending.revision}`, pending]));
+  for (const pending of uniqueRecords.values()) {
+    void requestProgressSave(pending, { keepalive: true }).catch((error) => {
+      if (error.status === 409) {
+        handleProgressConflict(pending, error);
+        return;
+      }
+      restorePendingProgress(pending);
+      scheduleProgressRetry(pending.bookId);
+      console.error('Could not save reading position while closing', error);
+    });
   }
 }
 
 function scheduleProgress(cfi, percentage, completed = false) {
+  if (!state.activeBook) return;
   clearTimeout(state.saveTimer);
-  state.pendingProgress = { cfi, percentage, completed };
-  state.saveTimer = setTimeout(() => persistProgress(), 350);
+  const bookId = state.activeBook.id;
+  clearProgressRetry(bookId);
+  state.pendingProgress.set(bookId, {
+    bookId,
+    clientId: PROGRESS_CLIENT_ID,
+    revision: nextProgressRevision(bookId),
+    bookFingerprint: state.activeBook.fingerprint,
+    cfi,
+    percentage,
+    completed
+  });
+  state.saveTimer = setTimeout(() => persistProgress(bookId), 350);
 }
 
 function updateLocation(location) {
-  if (!state.book || !state.locationsReady || !location?.start?.cfi) return;
+  if (!state.book || !location?.start?.cfi) return;
+  const completed = Boolean(location.atEnd);
+  if (!state.locationsReady) {
+    scheduleProgress(location.start.cfi, completed ? 100 : undefined, completed);
+    return;
+  }
   let percentage = state.book.locations.percentageFromCfi(location.start.cfi) * 100;
   if (!Number.isFinite(percentage)) percentage = 0;
-  const completed = Boolean(location.atEnd);
   if (completed) percentage = 100;
   elements.location.textContent = `${Math.round(percentage)}%`;
   elements.readerProgress.style.width = `${percentage}%`;
   scheduleProgress(location.start.cfi, percentage, completed);
 }
 function setPageControlsDisabled(disabled) {
-  const controls = [elements.previous, elements.next, elements.footerPrevious, elements.footerNext];
+  const controls = [elements.footerPrevious, elements.footerNext];
   for (const control of controls) control.disabled = disabled;
 }
 
@@ -284,25 +473,39 @@ function turnPage(direction) {
   return true;
 }
 
-function gesturePoint(touch) {
-  const rect = elements.gestureLayer.getBoundingClientRect();
+function gesturePoint(touch, document) {
+  const viewerRect = elements.viewer.getBoundingClientRect();
+  if (!document) {
+    return {
+      x: touch.clientX - viewerRect.left,
+      y: touch.clientY - viewerRect.top,
+      width: viewerRect.width,
+      clientX: touch.clientX,
+      clientY: touch.clientY
+    };
+  }
+  const frame = contentFrames.get(document) ?? document?.defaultView?.frameElement;
+  const frameRect = frame?.getBoundingClientRect();
+  const frameOffsetX = frameRect ? frameRect.left - viewerRect.left : 0;
+  const frameOffsetY = frameRect ? frameRect.top - viewerRect.top : 0;
   return {
-    x: touch.clientX - rect.left,
-    y: touch.clientY - rect.top,
-    width: rect.width,
+    x: frameOffsetX + touch.clientX,
+    y: frameOffsetY + touch.clientY,
+    width: viewerRect.width,
     clientX: touch.clientX,
     clientY: touch.clientY
   };
 }
 
-
-function handleGestureStart(event) {
-  const touch = event.changedTouches?.[0];
-  if (!touch || event.changedTouches.length !== 1) {
+function handleGestureStart(event, document = event.currentTarget) {
+  if (gestureCancelled || isInteractiveTarget(event.target) || !isSingleTouchStart(event)) {
     gestureStart = null;
+    gestureCancelled = true;
     return;
   }
-  const point = gesturePoint(touch);
+  const touch = event.changedTouches?.[0];
+  gestureCancelled = false;
+  const point = gesturePoint(touch, document);
   gestureStart = {
     startX: point.x,
     startY: point.y,
@@ -322,28 +525,38 @@ function handleGestureMove(event) {
 }
 
 function activateContentLink(clientX, clientY) {
-  const frames = elements.viewer.querySelectorAll('iframe');
-  for (const frame of frames) {
+  for (const frame of elements.viewer.querySelectorAll('iframe')) {
     const rect = frame.getBoundingClientRect();
     if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) continue;
-    const document = frame.contentDocument;
-    const target = document?.elementFromPoint(clientX - rect.left, clientY - rect.top);
+    const target = frame.contentDocument?.elementFromPoint(clientX - rect.left, clientY - rect.top);
     const link = target?.closest?.('a[href]');
-    if (link) {
-      link.click();
-      return true;
-    }
+    if (!link) return false;
+    link.click();
+    return true;
   }
   return false;
 }
 
-function handleGestureEnd(event) {
+function handleGestureEnd(event, document = event.currentTarget) {
   const touch = event.changedTouches?.[0];
   const start = gestureStart;
   gestureStart = null;
+  if (gestureCancelled) {
+    if (event.touches?.length === 0) gestureCancelled = false;
+    return;
+  }
   if (!start || !touch) return;
-  const point = gesturePoint(touch);
+  if (document?.getSelection?.()?.toString()) return;
+  const point = gesturePoint(touch, document);
   const durationMs = Date.now() - start.time;
+  const isTap = durationMs <= 600
+    && Math.abs(point.x - start.startX) <= 12
+    && Math.abs(point.y - start.startY) <= 12;
+  if (!document && isTap && activateContentLink(point.clientX, point.clientY)) {
+    event.preventDefault();
+    ignoreGestureClickUntil = Date.now() + 700;
+    return;
+  }
   const direction = classifyPageGesture({
     startX: start.startX,
     startY: start.startY,
@@ -358,13 +571,12 @@ function handleGestureEnd(event) {
     turnPage(direction);
     return;
   }
-  const isTap = durationMs <= 600 && Math.abs(point.x - start.startX) <= 12 && Math.abs(point.y - start.startY) <= 12;
-  if (isTap) activateContentLink(point.clientX, point.clientY);
 }
 
 function handleGestureClick(event) {
   if (Date.now() < ignoreGestureClickUntil) return;
-  const point = gesturePoint(event);
+  const point = gesturePoint(event, null);
+  if (activateContentLink(point.clientX, point.clientY)) return;
   const direction = classifyPageGesture({
     startX: point.x,
     startY: point.y,
@@ -376,11 +588,11 @@ function handleGestureClick(event) {
   if (direction) turnPage(direction);
 }
 
-function handleContentClick(event) {
-  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  if (event.target?.closest?.('a[href], button, input, select, textarea, summary, [role="button"]')) return;
+function handleContentClick(event, document = event.currentTarget) {
+  if (event.defaultPrevented || (event.button != null && event.button !== 0) || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  if (isInteractiveTarget(event.target)) return;
 
-  const frame = event.currentTarget.defaultView?.frameElement;
+  const frame = contentFrames.get(document) ?? document?.defaultView?.frameElement;
   if (!frame) return;
   const viewerRect = elements.viewer.getBoundingClientRect();
   const frameRect = frame.getBoundingClientRect();
@@ -400,13 +612,82 @@ function handleContentClick(event) {
   turnPage(direction);
 }
 
-function enableContentPageClicks() {
-  for (const frame of elements.viewer.querySelectorAll('iframe')) {
-    const document = frame.contentDocument;
-    if (!document || pageClickDocuments.has(document)) continue;
-    document.addEventListener('click', handleContentClick);
-    pageClickDocuments.add(document);
+function spineTarget(target) {
+  if (!target || target.startsWith('epubcfi(')) return target;
+  const hashIndex = target.indexOf('#');
+  const pathPart = (hashIndex === -1 ? target : target.slice(0, hashIndex)).split('?')[0].replace(/^\.?\//, '');
+  const hash = hashIndex === -1 ? '' : target.slice(hashIndex);
+  const normalizedTarget = pathPart.replace(/^\/+/, '');
+  const section = state.book?.spine?.spineItems?.find((item) => {
+    const sectionPath = item.href?.split(/[?#]/, 1)[0].replace(/^\.?\//, '').replace(/^\/+/, '');
+    if (!sectionPath) return false;
+    return sectionPath === normalizedTarget
+      || normalizedTarget.endsWith(`/${sectionPath}`)
+      || sectionPath.endsWith(`/${normalizedTarget}`);
+  });
+  return section ? `${section.href}${hash}` : target;
+}
+
+function displayBookTarget(target) {
+  const rendition = state.rendition;
+  if (!rendition || !target) return;
+  const resolvedTarget = spineTarget(target);
+  Promise.resolve(rendition.display(resolvedTarget)).catch((error) => {
+    console.error(`Could not open EPUB link ${resolvedTarget}`, error);
+  });
+}
+
+function internalBookTarget(link, document) {
+  const href = link.getAttribute('href')?.trim();
+  if (!href) return null;
+  if (/^(?:https?:|mailto:|tel:)/i.test(href) || href.startsWith('//')) return null;
+  if (/^[a-z][a-z\d+.-]*:/i.test(href)) return false;
+
+  try {
+    const base = document.querySelector('base')?.getAttribute('href') || document.baseURI;
+    const resolved = new URL(href, new URL(base, location.origin));
+    if (resolved.origin !== location.origin) return null;
+    return `${resolved.pathname.replace(/^\/+/, '')}${resolved.hash}`;
+  } catch {
+    return false;
   }
+}
+
+function handleContentLink(event, document) {
+  const link = event.target?.closest?.('a[href]');
+  if (!link) return false;
+  const target = internalBookTarget(link, document);
+  if (target === null) return false;
+
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (target) displayBookTarget(target);
+  return true;
+}
+
+function enableContentInteractions(document, frame = null) {
+  if (!document || interactiveDocuments.has(document)) return;
+  if (frame) contentFrames.set(document, frame);
+  document.addEventListener('click', (event) => {
+    if (!handleContentLink(event, document)) handleContentClick(event, document);
+  }, { capture: true });
+  document.addEventListener('keydown', handleReaderKeyDown);
+  document.addEventListener('touchstart', (event) => handleGestureStart(event, document), { capture: true, passive: true });
+  document.addEventListener('touchend', (event) => handleGestureEnd(event, document), { capture: true, passive: false });
+  document.addEventListener('touchcancel', () => {
+    gestureStart = null;
+    gestureCancelled = false;
+  }, { passive: true });
+  interactiveDocuments.add(document);
+}
+
+function prepareContentDocument(contents) {
+  const document = contents?.document;
+  if (!document) return;
+  const frame = contents.window?.frameElement ?? document.defaultView?.frameElement ?? null;
+  applyDocumentTheme(document);
+  scaleDocumentFonts(document);
+  enableContentInteractions(document, frame);
 }
 
 function scheduleReaderResize(forceRedisplay = false) {
@@ -439,7 +720,7 @@ function fillContents(navigation) {
       button.textContent = item.label.trim();
       button.style.paddingLeft = `${3 + depth * 15}px`;
       button.addEventListener('click', () => {
-        state.rendition.display(item.href);
+        displayBookTarget(item.href);
         closeContents();
       });
       elements.contentsList.append(button);
@@ -456,8 +737,10 @@ async function openBook(id) {
     if (!state.books.some((book) => book.id === id)) { location.hash = ''; return; }
     return openBook(id);
   }
-  closeBook();
+  const closing = closeBook();
   const openVersion = state.openVersion;
+  await closing;
+  if (openVersion !== state.openVersion) return;
   state.activeBook = selected;
   elements.libraryView.hidden = true;
   elements.readerView.hidden = false;
@@ -476,7 +759,8 @@ async function openBook(id) {
       document.fonts.ready
     ]);
     if (openVersion !== state.openVersion) return;
-    state.book = ePub(`/api/books/${id}/file`, { openAs: 'epub' });
+    state.progressVersions.set(id, progressResult.progress?.positionVersion ?? 0);
+    state.book = ePub(`/api/books/${id}/file?v=${encodeURIComponent(selected.modifiedAt)}`, { openAs: 'epub' });
     const [metadata, navigation] = await Promise.all([
       state.book.loaded.metadata,
       state.book.loaded.navigation
@@ -493,16 +777,26 @@ async function openBook(id) {
       minSpreadWidth: 900,
       allowScriptedContent: false
     });
+    state.rendition.hooks.content.register(prepareContentDocument);
     applyReadingPreferences();
     state.rendition.on('relocated', updateLocation);
     state.rendition.on('rendered', () => {
       if (openVersion !== state.openVersion) return;
       applyRenderedTheme();
       scaleRenderedFonts();
-      enableContentPageClicks();
       elements.loading.classList.add('hidden');
     });
-    await state.rendition.display(progressResult.progress?.cfi || undefined);
+    const savedCfi = progressResult.progress?.cfi;
+    if (savedCfi) {
+      try {
+        await state.rendition.display(savedCfi);
+      } catch (error) {
+        console.warn('Could not restore the saved reading position; opening from the beginning', error);
+        await state.rendition.display();
+      }
+    } else {
+      await state.rendition.display();
+    }
     if (openVersion !== state.openVersion) return;
     state.readerSize = { width: elements.viewer.clientWidth, height: elements.viewer.clientHeight };
     scheduleReaderResize(true);
@@ -521,36 +815,50 @@ async function openBook(id) {
 }
 
 function syncPanelScrim() {
-  elements.scrim.hidden = !elements.contentsPanel.classList.contains('open') && !elements.settingsPanel.classList.contains('open');
+  const panelOpen = elements.contentsPanel.classList.contains('open') || elements.settingsPanel.classList.contains('open');
+  elements.scrim.hidden = !panelOpen;
+  for (const element of [elements.readerHeader, elements.readerShell, elements.readerFooter]) element.inert = panelOpen;
 }
 
 function openContents() {
-  closeSettings();
+  closeSettings(false);
+  elements.contentsPanel.inert = false;
   elements.contentsPanel.classList.add('open');
   elements.contentsPanel.setAttribute('aria-hidden', 'false');
+  elements.contents.setAttribute('aria-expanded', 'true');
   syncPanelScrim();
+  elements.closeContents.focus();
 }
 
-function closeContents() {
+function closeContents(restoreFocus = true) {
+  const wasOpen = elements.contentsPanel.classList.contains('open');
   elements.contentsPanel.classList.remove('open');
   elements.contentsPanel.setAttribute('aria-hidden', 'true');
+  elements.contentsPanel.inert = true;
+  elements.contents.setAttribute('aria-expanded', 'false');
   syncPanelScrim();
+  if (restoreFocus && wasOpen) elements.contents.focus();
 }
 
 function openSettings() {
-  closeContents();
+  closeContents(false);
   updateSettingsUi();
+  elements.settingsPanel.inert = false;
   elements.settingsPanel.classList.add('open');
   elements.settingsPanel.setAttribute('aria-hidden', 'false');
   elements.settings.setAttribute('aria-expanded', 'true');
   syncPanelScrim();
+  elements.closeSettings.focus();
 }
 
-function closeSettings() {
+function closeSettings(restoreFocus = true) {
+  const wasOpen = elements.settingsPanel.classList.contains('open');
   elements.settingsPanel.classList.remove('open');
   elements.settingsPanel.setAttribute('aria-hidden', 'true');
+  elements.settingsPanel.inert = true;
   elements.settings.setAttribute('aria-expanded', 'false');
   syncPanelScrim();
+  if (restoreFocus && wasOpen) elements.settings.focus();
 }
 
 function closePanels() {
@@ -558,13 +866,16 @@ function closePanels() {
   closeSettings();
 }
 
-function route() {
-  const match = location.hash.match(/^#\/book\/([a-f0-9]+)$/);
-  if (match) return openBook(match[1]);
-  closeBook();
+async function route() {
+  const bookId = bookIdFromHash(location.hash);
+  if (bookId) return openBook(bookId);
+  const closing = closeBook();
+  const closeVersion = state.openVersion;
+  await closing;
+  if (closeVersion !== state.openVersion) return;
   elements.readerView.hidden = true;
   elements.libraryView.hidden = false;
-  loadLibrary();
+  await loadLibrary();
 }
 
 elements.search.addEventListener('input', (event) => { state.query = event.target.value.trim().toLowerCase(); renderLibrary(); });
@@ -578,25 +889,23 @@ document.querySelectorAll('.filter').forEach((button) => button.addEventListener
 elements.back.addEventListener('click', () => { location.hash = ''; });
 elements.footerPrevious.addEventListener('click', () => turnPage('previous'));
 elements.footerNext.addEventListener('click', () => turnPage('next'));
-elements.previous.addEventListener('click', () => turnPage('previous'));
-elements.next.addEventListener('click', () => turnPage('next'));
 elements.settings.addEventListener('click', () => {
   if (elements.settingsPanel.classList.contains('open')) closeSettings();
   else openSettings();
 });
 for (const button of elements.themeOptions) button.addEventListener('click', () => {
   state.theme = button.dataset.theme;
-  localStorage.setItem('reader-theme', state.theme);
+  writeStorage('reader-theme', state.theme);
   applyReadingPreferences();
 });
 for (const button of elements.fontOptions) button.addEventListener('click', () => {
   state.font = button.dataset.font;
-  localStorage.setItem('reader-font', state.font);
+  writeStorage('reader-font', state.font);
   applyReadingPreferences(true);
 });
 function changeFontSize(change) {
   state.fontSize = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, state.fontSize + change));
-  localStorage.setItem('reader-font-size', String(state.fontSize));
+  writeStorage('reader-font-size', state.fontSize);
   applyReadingPreferences(true);
 }
 elements.decreaseFontSize.addEventListener('click', () => changeFontSize(-10));
@@ -605,32 +914,35 @@ elements.closeSettings.addEventListener('click', closeSettings);
 elements.contents.addEventListener('click', openContents);
 elements.closeContents.addEventListener('click', closeContents);
 elements.scrim.addEventListener('click', closePanels);
-elements.gestureLayer.addEventListener('touchstart', handleGestureStart, { passive: true });
+elements.gestureLayer.addEventListener('touchstart', (event) => handleGestureStart(event, null), { passive: true });
 elements.gestureLayer.addEventListener('touchmove', handleGestureMove, { passive: false });
-elements.gestureLayer.addEventListener('touchend', handleGestureEnd, { passive: false });
-elements.gestureLayer.addEventListener('touchcancel', () => { gestureStart = null; }, { passive: true });
+elements.gestureLayer.addEventListener('touchend', (event) => handleGestureEnd(event, null), { passive: false });
+elements.gestureLayer.addEventListener('touchcancel', () => {
+  gestureStart = null;
+  gestureCancelled = false;
+}, { passive: true });
 elements.gestureLayer.addEventListener('click', handleGestureClick);
-
-document.addEventListener('keydown', (event) => {
+function handleReaderKeyDown(event) {
   if (elements.readerView.hidden) return;
-  if (event.key === 'ArrowLeft' || event.key === 'PageUp') turnPage('previous');
-  if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ') { event.preventDefault(); turnPage('next'); }
-  if (event.key === 'Escape') {
+  const command = classifyReaderKey(event.key, isInteractiveTarget(event.target));
+  if (command === 'previous') turnPage('previous');
+  if (command === 'next') { event.preventDefault(); turnPage('next'); }
+  if (command === 'escape') {
     if (elements.settingsPanel.classList.contains('open')) closeSettings();
     else if (elements.contentsPanel.classList.contains('open')) closeContents();
     else location.hash = '';
   }
-});
+}
+
+document.addEventListener('keydown', handleReaderKeyDown);
 
 window.addEventListener('hashchange', route);
 window.addEventListener('resize', () => scheduleReaderResize());
 window.addEventListener('orientationchange', () => scheduleReaderResize(true));
 window.visualViewport?.addEventListener('resize', () => scheduleReaderResize());
 window.visualViewport?.addEventListener('scroll', () => scheduleReaderResize());
-window.addEventListener('beforeunload', () => {
-  clearTimeout(state.saveTimer);
-  if (state.pendingProgress) persistProgress(true);
-});
+window.addEventListener('pagehide', flushPendingProgress);
+window.addEventListener('beforeunload', flushPendingProgress);
 applyReadingPreferences();
-await loadLibrary();
-route();
+if (bookIdFromHash(location.hash)) await loadLibrary();
+await route();

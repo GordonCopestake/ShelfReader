@@ -1,17 +1,24 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { bookId, bookStatus, scanLibrary, sortLibraryBooks, titleFromFilename } from '../src/library.js';
+import { bookFingerprint, bookId, bookStatus, scanLibrary, sortLibraryBooks, titleFromFilename } from '../src/library.js';
 
 test('titleFromFilename makes a readable fallback title', () => {
   assert.equal(titleFromFilename('The_Great.Book - Author.epub'), 'The Great Book — Author');
+  assert.equal(titleFromFilename('_.epub'), 'Untitled');
 });
 
 test('book IDs are stable and path-specific', () => {
   assert.equal(bookId('fiction/book.epub'), bookId('fiction/book.epub'));
   assert.notEqual(bookId('fiction/book.epub'), bookId('other/book.epub'));
+});
+
+test('book fingerprints change with the file version independently of its path ID', () => {
+  const first = bookFingerprint('first contents');
+  assert.equal(first, bookFingerprint('first contents'));
+  assert.notEqual(first, bookFingerprint('other contents'));
 });
 
 test('book status requires positive progress before marking a book as reading', () => {
@@ -31,6 +38,9 @@ test('scanLibrary finds EPUBs recursively and ignores other files', async () => 
     assert.equal(books.length, 1);
     assert.equal(books[0].relativePath, path.join('classics', 'A_Book.EPUB'));
     assert.equal(books[0].title, 'A Book');
+    const fingerprint = books[0].fingerprint;
+    await utimes(path.join(root, 'classics', 'A_Book.EPUB'), new Date(), new Date('2030-01-01T00:00:00.000Z'));
+    assert.equal((await scanLibrary(root))[0].fingerprint, fingerprint);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -38,6 +48,29 @@ test('scanLibrary finds EPUBs recursively and ignores other files', async () => 
 
 test('scanLibrary returns an empty library for a missing directory', async () => {
   assert.deepEqual(await scanLibrary(path.join(tmpdir(), 'missing-shelf-reader-directory')), []);
+});
+
+test('scanLibrary skips EPUBs removed while a scan is in progress', async () => {
+  const entries = ['kept.epub', 'removed.epub'].map((name) => ({
+    name,
+    isDirectory: () => false,
+    isFile: () => true
+  }));
+  const filesystem = {
+    readdir: async () => entries,
+    fingerprint: async (filename) => bookFingerprint(filename),
+    stat: async (filename) => {
+      if (filename.endsWith('removed.epub')) {
+        const error = new Error('file disappeared');
+        error.code = 'ENOENT';
+        throw error;
+      }
+      return { size: 4, mtime: new Date('2026-01-01T00:00:00.000Z') };
+    }
+  };
+
+  const books = await scanLibrary('/books', filesystem);
+  assert.deepEqual(books.map((book) => book.filename), ['kept.epub']);
 });
 
 test('library ordering prioritizes reading, then unread, then read books', () => {

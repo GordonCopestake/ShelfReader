@@ -69,10 +69,6 @@ h1 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: clamp
 .reader-shell { position: relative; width: 100%; min-width: 0; min-height: 0; overflow: hidden; }
 #viewer { width: 100%; min-width: 0; height: 100%; overflow: hidden; }
 .reader-gesture-layer { position: absolute; inset: 0; z-index: 3; display: none; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
-.page-zone { position: absolute; top: 0; bottom: 0; z-index: 2; width: clamp(36px, 6vw, 80px); border: 0; background: transparent; color: color-mix(in srgb, var(--ink) 32%, transparent); cursor: pointer; font: 200 2.3rem Georgia, serif; opacity: 0; transition: opacity .15s; }
-.page-zone:hover, .page-zone:focus-visible { opacity: 1; }
-.page-zone.previous { left: 0; }
-.page-zone.next { right: 0; }
 .reader-loading { position: absolute; inset: 0; z-index: 4; display: flex; align-items: center; justify-content: center; gap: 12px; background: var(--reader-bg); color: var(--muted); font-size: .82rem; }
 .reader-loading.hidden { display: none; }
 .spinner { width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
@@ -107,12 +103,10 @@ body.reader-sepia { --reader-bg: #efe3c8; --ink: #332d23; --muted: #746958; --pa
   .book-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px 16px; }
   .reader-action span { display: none; }
   .reader-header { grid-template-columns: 42px 1fr 42px; }
-  .page-zone { display: none; }
   .reader-gesture-layer { display: block; }
 }
 
 @media (hover: none) and (pointer: coarse) {
-  .page-zone { display: none; }
   .reader-gesture-layer { display: block; }
 }
 

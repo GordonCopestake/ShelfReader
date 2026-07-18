@@ -18,3 +18,30 @@ export function classifyPageGesture({ startX, startY, endX, endY, width, duratio
 
   return null;
 }
+
+export function isInteractiveTarget(target) {
+  return Boolean(target?.closest?.('a[href], button, input, select, textarea, summary, audio, video, [role="button"], [contenteditable]:not([contenteditable="false"])'));
+}
+
+export function isSingleTouchStart(event) {
+  return event?.touches?.length === 1 && event.changedTouches?.length === 1;
+}
+
+export function classifyReaderKey(key, interactive = false) {
+  if (key === 'Escape') return 'escape';
+  if (interactive) return null;
+  if (key === 'ArrowLeft' || key === 'PageUp') return 'previous';
+  if (key === 'ArrowRight' || key === 'PageDown' || key === ' ') return 'next';
+  return null;
+}
+
+export function nextProgressRevisionValue(previous, now, slot) {
+  const previousRevision = Number.isSafeInteger(previous) && previous >= 0 ? previous : 0;
+  const timestamp = Number.isSafeInteger(now) && now >= 0 ? now : Date.now();
+  const writerSlot = Number.isInteger(slot) ? Math.max(0, Math.min(999, slot)) : 0;
+  return Math.max(previousRevision + 1, (timestamp * 1000) + writerSlot);
+}
+
+export function bookIdFromHash(hash) {
+  return typeof hash === 'string' ? hash.match(/^#\/book\/([a-f0-9]+)$/)?.[1] ?? null : null;
+}
