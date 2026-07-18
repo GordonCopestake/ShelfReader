@@ -1,0 +1,17 @@
+services:
+  reader:
+    build: .
+    container_name: shelf-reader
+    restart: unless-stopped
+    ports:
+      - "8889:8889"
+    environment:
+      PORT: "8889"
+      BOOKS_DIR: /media/books
+      DATA_DIR: /data
+    volumes:
+      - "${HOST_BOOKS_DIR:-/media/books}:/media/books:ro"
+      - reader-data:/data
+
+volumes:
+  reader-data:
