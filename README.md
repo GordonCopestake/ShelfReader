@@ -20,7 +20,7 @@ cp .env.example .env
 
 Then edit `HOST_BOOKS_DIR`. This changes only the host side of the mount; the app consistently sees the library at `/media/books` inside its container.
 
-Reading state is stored in the Docker volume `reader-data`. The books mount is read-only, so the app cannot modify the EPUB library.
+Reading state, cover choices, and cached cover images are stored in the Docker volume `reader-data`. The books mount is read-only, so the app cannot modify the EPUB library.
 
 ## Controls
 
@@ -28,6 +28,9 @@ Reading state is stored in the Docker volume `reader-data`. The books mount is r
 - Use the contents button at bottom-right to jump to a chapter.
 - Use the half-circle button at top-right to cycle paper, sepia, and dark themes.
 - Return to the library to see unread, in-progress, read, and percentage status.
+- Use the `…` button on a book to change, remove, or restore its automatic cover.
+
+Shelf Reader uses an EPUB's embedded cover when one is present. Otherwise, visible books are looked up lazily through Open Library and a high-confidence result is cached locally. Removing a cover is persistent and suppresses automatic lookup until automatic cover selection is restored.
 
 The reader marks a book read when it reaches the end or passes 98%.
 
@@ -46,6 +49,10 @@ Configuration variables:
 | --- | --- | --- |
 | `PORT` | `8889` | HTTP port |
 | `BOOKS_DIR` | `/media/books` | EPUB library directory inside the runtime |
-| `DATA_DIR` | `./data` locally, `/data` in Docker | Persistent progress storage |
+| `DATA_DIR` | `./data` locally, `/data` in Docker | Persistent progress and cover storage |
+| `COVER_LOOKUP` | `auto` | Set to `off` to disable internet searches; embedded covers still work |
+| `COVER_LOOKUP_CONTACT` | empty | Optional contact included in the Open Library API user agent |
+
+Automatic cover lookup sends a book's ISBN or title and author to Open Library. Searches are rate-limited and cached; the application does not use a general-purpose web image search or send requests directly from the browser.
 
 There is intentionally one shared reading profile. Anyone using this deployment sees and updates the same reading position, which is what enables seamless resume across devices.

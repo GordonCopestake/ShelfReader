@@ -7,6 +7,8 @@ import test from 'node:test';
 import JSZip from 'jszip';
 import puppeteer from 'puppeteer-core';
 
+const COVER_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlY4AAAAASUVORK5CYII=', 'base64');
+
 async function chromiumPath() {
   const candidates = [process.env.CHROMIUM_PATH, '/snap/bin/chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'].filter(Boolean);
   for (const candidate of candidates) {
@@ -35,12 +37,14 @@ async function createFixture(filename) {
         <dc:language>en</dc:language>
       </metadata>
       <manifest>
+        <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
         <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
         <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
         <item id="second" href="second.xhtml" media-type="application/xhtml+xml"/>
       </manifest>
       <spine><itemref idref="chapter"/><itemref idref="second"/></spine>
     </package>`);
+  zip.file('OEBPS/cover.png', COVER_PNG);
   zip.file('OEBPS/nav.xhtml', `<?xml version="1.0" encoding="UTF-8"?>
     <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
       <head><title>Contents</title></head>
@@ -143,6 +147,14 @@ test('real EPUB pages support interaction, preferences, and furthest-position re
     });
     await page.goto(baseUrl, { waitUntil: 'networkidle0' });
     const bookId = (await (await fetch(`${baseUrl}/api/books`)).json()).books[0].id;
+    await page.waitForFunction(() => document.querySelector('.book-cover-image')?.naturalWidth > 0);
+    await page.click('.book-menu-button');
+    await page.click('[data-cover-action="remove"]');
+    await page.waitForFunction(() => document.querySelector('.book-cover-image')?.hidden && !document.querySelector('.book-initials')?.hidden);
+    assert.equal(await page.evaluate(() => location.hash), '');
+    await page.click('.book-menu-button');
+    await page.click('[data-cover-action="automatic"]');
+    await page.waitForFunction(() => document.querySelector('.book-cover-image')?.naturalWidth > 0 && !document.querySelector('.book-cover-image')?.hidden);
     await page.click('.book-open');
     await page.waitForSelector('#viewer iframe');
     await page.waitForFunction(() => document.querySelector('#reader-loading')?.classList.contains('hidden'));

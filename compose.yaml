@@ -9,6 +9,8 @@ services:
       PORT: "8889"
       BOOKS_DIR: /media/books
       DATA_DIR: /data
+      COVER_LOOKUP: "${COVER_LOOKUP:-auto}"
+      COVER_LOOKUP_CONTACT: "${COVER_LOOKUP_CONTACT:-}"
     volumes:
       - "${HOST_BOOKS_DIR:-/media/books}:/media/books:ro"
       - reader-data:/data

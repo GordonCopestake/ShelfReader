@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { inspectEpub } from './epub-metadata.js';
 
 const MAX_SCAN_CONCURRENCY = 8;
 const fingerprintCache = new Map();
+const inspectionCache = new Map();
 
 export function bookId(relativePath) {
   return createHash('sha256').update(relativePath).digest('hex').slice(0, 24);
@@ -31,6 +33,19 @@ async function fingerprintFile(filename, info, filesystem) {
   const fingerprint = await filesystem.fingerprint(filename);
   fingerprintCache.set(filename, { metadata, fingerprint });
   return fingerprint;
+}
+
+async function inspectFile(filename, fingerprint, filesystem) {
+  const cached = inspectionCache.get(filename);
+  if (cached?.fingerprint === fingerprint) return cached.catalog;
+  let catalog = {};
+  try {
+    catalog = await filesystem.inspect(filename);
+  } catch {
+    // A malformed EPUB remains visible and usable through the reader's normal error handling.
+  }
+  inspectionCache.set(filename, { fingerprint, catalog });
+  return catalog;
 }
 
 export function titleFromFilename(filename) {
@@ -101,9 +116,14 @@ async function walk(root, output, filesystem) {
         if (error.code === 'ENOENT') continue;
         throw error;
       }
+      const catalog = await inspectFile(absolute, fingerprint, filesystem);
       output.push({
         id: bookId(relativePath),
-        title: titleFromFilename(filename),
+        title: catalog.title || titleFromFilename(filename),
+        creators: Array.isArray(catalog.creators) ? catalog.creators : [],
+        identifiers: Array.isArray(catalog.identifiers) ? catalog.identifiers : [],
+        language: catalog.language || null,
+        embeddedCover: catalog.embeddedCover || null,
         filename,
         relativePath,
         absolutePath: absolute,
@@ -120,7 +140,7 @@ async function walk(root, output, filesystem) {
   await Promise.all(workers);
 }
 
-export async function scanLibrary(root, filesystem = { readdir, stat, fingerprint: hashFile }) {
+export async function scanLibrary(root, filesystem = { readdir, stat, fingerprint: hashFile, inspect: inspectEpub }) {
   const books = [];
   try {
     await walk(root, books, filesystem);

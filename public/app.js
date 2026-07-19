@@ -1,4 +1,5 @@
 import { bookIdFromHash, classifyPageGesture, classifyReaderKey, isInteractiveTarget, isSingleTouchStart, nextProgressRevisionValue, shouldOfferFurthestPosition } from './navigation.js?v=20260719-1';
+import { createCoverUi } from './cover-ui.js?v=20260719-2';
 
 const THEMES = new Set(['paper', 'sepia', 'dark']);
 const FONTS = new Set(['publisher', 'serif', 'sans']);
@@ -150,6 +151,17 @@ async function api(url, options) {
   return payload;
 }
 
+const coverUi = createCoverUi({
+  api,
+  bookById: (id) => state.books.find((book) => book.id === id),
+  onCoverChanged: (id, cover) => {
+    const book = state.books.find((candidate) => candidate.id === id);
+    if (!book) return;
+    book.cover = cover;
+    renderLibrary();
+  }
+});
+
 function initials(title) {
   const words = title.split(/\s+/).filter(Boolean);
   if (!words.length) return 'UT';
@@ -163,9 +175,10 @@ function hueFor(id) {
 function renderLibrary() {
   const visible = state.books.filter((book) => {
     const matchesFilter = state.filter === 'all' || book.status === state.filter;
-    const haystack = `${book.title} ${book.relativePath}`.toLowerCase();
+    const haystack = `${book.title} ${(book.creators || []).join(' ')} ${book.relativePath}`.toLowerCase();
     return matchesFilter && haystack.includes(state.query);
   });
+  coverUi.reset();
   elements.grid.replaceChildren();
   for (const book of visible) {
     const card = elements.template.content.firstElementChild.cloneNode(true);
@@ -182,6 +195,7 @@ function renderLibrary() {
     button.setAttribute('aria-label', `Open ${book.title}, ${Math.round(book.percentage)} percent complete`);
     button.addEventListener('click', () => { location.hash = `/book/${book.id}`; });
     elements.grid.append(card);
+    coverUi.decorateCard(card, book);
   }
   elements.summary.textContent = `${visible.length} ${visible.length === 1 ? 'book' : 'books'} · ${state.books.filter((b) => b.status === 'reading').length} in progress`;
   elements.empty.hidden = visible.length !== 0;
@@ -777,7 +791,7 @@ async function openBook(id) {
   elements.loadingMessage.textContent = 'Preparing pages…';
   hideFurthestPrompt();
   elements.title.textContent = selected.title;
-  elements.author.textContent = '';
+  elements.author.textContent = (selected.creators || []).join(', ');
   elements.location.textContent = `${Math.round(selected.percentage)}%`;
   elements.readerProgress.style.width = `${selected.percentage}%`;
 

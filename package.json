@@ -12,7 +12,9 @@
     "test:stabilization": "REQUIRE_BROWSER_TESTS=1 node --test"
   },
   "dependencies": {
-    "express": "^5.1.0"
+    "express": "^5.1.0",
+    "fast-xml-parser": "^5.10.1",
+    "yauzl": "^3.4.0"
   },
   "engines": {
     "node": ">=22"

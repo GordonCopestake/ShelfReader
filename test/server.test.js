@@ -3,13 +3,25 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import JSZip from 'jszip';
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZlY4AAAAASUVORK5CYII=', 'base64');
+
+async function createBook(filename) {
+  const zip = new JSZip();
+  zip.file('mimetype', 'application/epub+zip', { compression: 'STORE' });
+  zip.file('META-INF/container.xml', '<?xml version="1.0"?><container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>');
+  zip.file('book.opf', '<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>API Book</dc:title><dc:creator>API Author</dc:creator></metadata><manifest><item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/></manifest><spine/></package>');
+  zip.file('cover.png', PNG);
+  await writeFile(filename, await zip.generateAsync({ type: 'nodebuffer' }));
+}
 
 test('API middleware returns JSON client errors without falling through to the SPA', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'shelf-server-'));
   process.env.DATA_DIR = path.join(root, 'data');
   process.env.BOOKS_DIR = path.join(root, 'books');
   await mkdir(process.env.BOOKS_DIR);
-  await writeFile(path.join(process.env.BOOKS_DIR, 'Book.epub'), 'test book');
+  await createBook(path.join(process.env.BOOKS_DIR, 'Book.epub'));
   const { app, createLibraryLoader } = await import('../src/server.js');
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve, reject) => {
@@ -42,6 +54,25 @@ test('API middleware returns JSON client errors without falling through to the S
     const libraryResponse = await fetch(`http://127.0.0.1:${port}/api/books`);
     const { books } = await libraryResponse.json();
     const [book] = books;
+    assert.equal(book.title, 'API Book');
+    assert.deepEqual(book.creators, ['API Author']);
+    assert.equal(book.cover.source, 'embedded');
+    const coverResponse = await fetch(`http://127.0.0.1:${port}${book.cover.url}`);
+    assert.equal(coverResponse.status, 200);
+    assert.equal(coverResponse.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await coverResponse.arrayBuffer()), PNG);
+    const removeCover = await fetch(`http://127.0.0.1:${port}/api/books/${book.id}/cover`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'none' })
+    });
+    assert.equal((await removeCover.json()).cover.status, 'none');
+    const restoreCover = await fetch(`http://127.0.0.1:${port}/api/books/${book.id}/cover`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'automatic' })
+    });
+    assert.equal((await restoreCover.json()).cover.source, 'embedded');
     assert.match(book.fingerprint, /^[a-f0-9]{24}$/);
     const staleSave = await fetch(`http://127.0.0.1:${port}/api/books/${book.id}/progress`, {
       method: 'PUT',

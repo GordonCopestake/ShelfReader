@@ -3,6 +3,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { bookStatus, scanLibrary, sortLibraryBooks } from './library.js';
 import { ProgressConflictError, ProgressStore } from './progress-store.js';
+import { CoverStore } from './cover-store.js';
+import { CoverService } from './cover-service.js';
+import { OpenLibraryProvider } from './open-library.js';
 
 const moduleFilename = fileURLToPath(import.meta.url);
 const here = path.dirname(moduleFilename);
@@ -12,6 +15,13 @@ const booksDirectory = path.resolve(process.env.BOOKS_DIR || '/media/books');
 const dataDirectory = path.resolve(process.env.DATA_DIR || path.join(projectRoot, 'data'));
 const store = new ProgressStore(path.join(dataDirectory, 'progress.json'));
 await store.load();
+const coverStore = new CoverStore(path.join(dataDirectory, 'covers.json'));
+await coverStore.load();
+const coverService = new CoverService({
+  store: coverStore,
+  provider: new OpenLibraryProvider({ contact: process.env.COVER_LOOKUP_CONTACT || '' }),
+  lookupEnabled: process.env.COVER_LOOKUP !== 'off'
+});
 
 const app = express();
 app.disable('x-powered-by');
@@ -36,7 +46,11 @@ export function createLibraryLoader(scan, ttlMs = 10_000) {
   }
 }
 
-const library = createLibraryLoader(() => scanLibrary(booksDirectory));
+const library = createLibraryLoader(async () => {
+  const books = await scanLibrary(booksDirectory);
+  await coverService.syncLibrary(books);
+  return books;
+});
 
 function publicBook(book) {
   const progress = store.get(book.id, book.fingerprint);
@@ -45,6 +59,9 @@ function publicBook(book) {
   return {
     id: book.id,
     title: book.title,
+    creators: book.creators,
+    identifiers: book.identifiers,
+    language: book.language,
     filename: book.filename,
     relativePath: book.relativePath,
     size: book.size,
@@ -53,8 +70,24 @@ function publicBook(book) {
     percentage,
     status: bookStatus(progress),
     updatedAt: progress?.updatedAt ?? null,
-    lastOpenedAt
+    lastOpenedAt,
+    cover: coverService.publicCover(book)
   };
+}
+
+async function findBook(id) {
+  return (await library()).find((candidate) => candidate.id === id) || null;
+}
+
+function sendCoverAsset(response, asset) {
+  response.type(asset.mediaType);
+  response.set({
+    'Cache-Control': 'private, max-age=31536000, immutable',
+    ETag: `"${asset.hash}"`,
+    'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+    'X-Content-Type-Options': 'nosniff'
+  });
+  return response.sendFile(asset.absolutePath);
 }
 
 app.get('/api/health', (_request, response) => {
@@ -78,6 +111,75 @@ app.get('/api/books/:id/file', async (request, response, next) => {
     response.set('Cache-Control', 'private, max-age=3600');
     return response.sendFile(book.absolutePath);
   } catch (error) {
+    return next(error);
+  }
+});
+
+app.get('/api/covers/:hash', (request, response, next) => {
+  const asset = coverStore.asset(request.params.hash);
+  if (!asset) return response.status(404).json({ error: 'Cover not found' });
+  try {
+    return sendCoverAsset(response, asset);
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.post('/api/books/:id/cover/resolve', async (request, response, next) => {
+  try {
+    const book = await findBook(request.params.id);
+    if (!book) return response.status(404).json({ error: 'Book not found' });
+    return response.json({ cover: await coverService.resolve(book) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.get('/api/books/:id/cover/candidates', async (request, response, next) => {
+  try {
+    const book = await findBook(request.params.id);
+    if (!book) return response.status(404).json({ error: 'Book not found' });
+    const query = typeof request.query.q === 'string' ? request.query.q.trim() : '';
+    if (query.length > 200) return response.status(400).json({ error: 'Cover search must be at most 200 characters' });
+    const force = request.query.refresh === '1';
+    return response.json({ candidates: await coverService.candidates(book, query, force) });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+app.get('/api/books/:id/cover/candidates/:candidateId/image', async (request, response, next) => {
+  try {
+    const book = await findBook(request.params.id);
+    if (!book) return response.status(404).json({ error: 'Book not found' });
+    const asset = await coverService.candidateAsset(book, request.params.candidateId);
+    return sendCoverAsset(response, asset);
+  } catch (error) {
+    if (error.message === 'Cover candidate is no longer available') {
+      return response.status(404).json({ error: error.message });
+    }
+    return next(error);
+  }
+});
+
+app.put('/api/books/:id/cover', async (request, response, next) => {
+  try {
+    const book = await findBook(request.params.id);
+    if (!book) return response.status(404).json({ error: 'Book not found' });
+    const { mode, candidateId } = request.body || {};
+    let cover;
+    if (mode === 'none') cover = await coverService.remove(book);
+    else if (mode === 'automatic') cover = await coverService.restoreAutomatic(book);
+    else if (mode === 'selected' && typeof candidateId === 'string' && candidateId.length <= 32) {
+      cover = await coverService.select(book, candidateId);
+    } else {
+      return response.status(400).json({ error: 'A valid cover mode and candidate are required' });
+    }
+    return response.json({ cover });
+  } catch (error) {
+    if (['Cover candidate is no longer available', 'This EPUB has no embedded cover'].includes(error.message)) {
+      return response.status(409).json({ error: error.message });
+    }
     return next(error);
   }
 });

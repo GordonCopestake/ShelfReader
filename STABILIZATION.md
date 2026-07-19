@@ -28,6 +28,10 @@ This contract freezes the current feature set while the reader is stabilized. A 
 - Library scanning is recursive, bounded, single-flight, and tolerant of files disappearing mid-scan.
 - Unknown API routes return JSON 404 responses; malformed JSON returns a JSON 400 response.
 - EPUB files are served read-only and progress updates are validated against the current content fingerprint.
+- Embedded EPUB covers are preferred and never trigger an internet lookup.
+- Internet cover results, explicit selections, and removals persist in `DATA_DIR`; removing a cover suppresses automatic lookup.
+- Remote cover traffic is server-side, rate-limited, size-bounded, and restricted to generated Open Library cover identifiers.
+- Cover lookup failure never prevents the library from loading or a book from opening.
 
 ## Acceptance commands
 
@@ -36,7 +40,7 @@ npm run test:stabilization
 docker compose up -d --build --wait
 ```
 
-`test:stabilization` requires Chromium and includes a generated EPUB exercised in a real browser. It verifies trusted mouse page clicks, touch taps, horizontal swipes, theme round-trips, the 250% font limit, and reload restoration. The remaining tests cover scanner races, persistence faults, same-page ordering, cross-device conflicts, corrupt storage, and HTTP error behavior.
+`test:stabilization` requires Chromium and includes a generated EPUB exercised in a real browser. It verifies embedded cover display/removal/restoration, trusted mouse page clicks, touch taps, horizontal swipes, theme round-trips, the 250% font limit, and reload restoration. The remaining tests cover cover extraction and caching, provider safety, scanner races, persistence faults, same-page ordering, cross-device conflicts, corrupt storage, and HTTP error behavior.
 
 ## Stop criteria
 

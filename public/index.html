@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#f4efe5">
     <title>Shelf Reader</title>
-    <link rel="stylesheet" href="/styles.css?v=20260719-1">
+    <link rel="stylesheet" href="/styles.css?v=20260719-2">
   </head>
   <body>
     <main id="library-view" class="view">
@@ -115,18 +115,41 @@
     <template id="book-card-template">
       <article class="book-card">
         <button class="book-open" type="button">
-          <span class="book-cover"><span class="book-initials"></span><span class="book-status"></span></span>
+          <span class="book-cover"><img class="book-cover-image" alt="" loading="lazy" decoding="async" hidden><span class="book-initials"></span><span class="book-status"></span></span>
           <span class="book-info">
             <strong class="book-title"></strong>
             <span class="book-path"></span>
             <span class="book-progress-row"><span class="book-progress-track"><span></span></span><span class="book-percent"></span></span>
           </span>
         </button>
+        <button class="book-menu-button" type="button" aria-label="Cover options" aria-haspopup="menu" aria-expanded="false">…</button>
+        <div class="book-menu" role="menu" hidden>
+          <button type="button" role="menuitem" data-cover-action="change">Change cover</button>
+          <button type="button" role="menuitem" data-cover-action="remove">Remove cover</button>
+          <button type="button" role="menuitem" data-cover-action="automatic">Restore automatic cover</button>
+        </div>
       </article>
     </template>
 
+    <dialog id="cover-dialog" class="cover-dialog" aria-labelledby="cover-dialog-title">
+      <div class="cover-dialog-head">
+        <div>
+          <p class="eyebrow">Choose artwork</p>
+          <h2 id="cover-dialog-title">Change cover</h2>
+        </div>
+        <button id="close-cover-dialog" class="icon-button" type="button" aria-label="Close cover picker">×</button>
+      </div>
+      <form id="cover-search-form" class="cover-search-form" role="search">
+        <label for="cover-search-input">Search by title or author</label>
+        <div><input id="cover-search-input" type="search" maxlength="200" autocomplete="off"><button type="submit">Search</button></div>
+      </form>
+      <div id="cover-dialog-status" class="cover-dialog-status" role="status" aria-live="polite"></div>
+      <div id="cover-candidates" class="cover-candidates"></div>
+      <p class="cover-attribution">Online results provided by <a href="https://openlibrary.org/" target="_blank" rel="noreferrer">Open Library</a>.</p>
+    </dialog>
+
     <script src="/vendor/jszip/jszip.min.js?v=20260719-1"></script>
     <script src="/vendor/epubjs/epub.min.js?v=20260719-1"></script>
-    <script type="module" src="/app.js?v=20260719-1"></script>
+    <script type="module" src="/app.js?v=20260719-2"></script>
   </body>
 </html>
