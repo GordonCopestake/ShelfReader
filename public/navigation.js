@@ -45,3 +45,14 @@ export function nextProgressRevisionValue(previous, now, slot) {
 export function bookIdFromHash(hash) {
   return typeof hash === 'string' ? hash.match(/^#\/book\/([a-f0-9]+)$/)?.[1] ?? null : null;
 }
+
+export function shouldOfferFurthestPosition(progress, minimumGap = 0.5) {
+  const currentPercentage = Number(progress?.percentage);
+  const furthestPercentage = Number(progress?.furthestPercentage);
+  return typeof progress?.cfi === 'string'
+    && typeof progress?.furthestCfi === 'string'
+    && progress.cfi !== progress.furthestCfi
+    && Number.isFinite(currentPercentage)
+    && Number.isFinite(furthestPercentage)
+    && furthestPercentage >= currentPercentage + minimumGap;
+}

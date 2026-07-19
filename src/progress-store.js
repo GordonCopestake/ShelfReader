@@ -19,6 +19,27 @@ function revisionNumber(entry) {
   return Number.isSafeInteger(entry?.revision) ? entry.revision : 0;
 }
 
+function clampedPercentage(value, fallback = 0) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0, Math.min(100, number)) : fallback;
+}
+
+function furthestPosition(record) {
+  const currentPercentage = clampedPercentage(record?.percentage);
+  const currentCfi = typeof record?.cfi === 'string' ? record.cfi : null;
+  if (typeof record?.furthestCfi === 'string' && Number.isFinite(Number(record.furthestPercentage))) {
+    const storedFurthestPercentage = clampedPercentage(record.furthestPercentage, currentPercentage);
+    if (currentCfi && currentPercentage > storedFurthestPercentage + 0.05) {
+      return { cfi: currentCfi, percentage: currentPercentage };
+    }
+    return {
+      cfi: record.furthestCfi,
+      percentage: storedFurthestPercentage
+    };
+  }
+  return { cfi: currentCfi, percentage: currentCfi ? currentPercentage : 0 };
+}
+
 function updateClientRevisions(previous, clientId, revision, positionVersion) {
   const entries = Object.entries(previous ?? {})
     .filter(([id]) => id !== clientId)
@@ -73,6 +94,11 @@ export class ProgressStore {
   get(bookId, bookFingerprint = null) {
     const record = this.records[bookId] ?? null;
     if (bookFingerprint && record?.bookFingerprint && record.bookFingerprint !== bookFingerprint) return null;
+    if (record) {
+      const furthest = furthestPosition(record);
+      record.furthestCfi = furthest.cfi;
+      record.furthestPercentage = furthest.percentage;
+    }
     return record;
   }
 
@@ -113,13 +139,21 @@ export class ProgressStore {
       const nextPositionVersion = positionVersion + 1;
       let percentage = previous.percentage ?? 0;
       if (update.percentage != null) {
-        const candidate = Number(update.percentage);
-        if (!Number.isFinite(candidate)) throw new TypeError('percentage must be a finite number');
-        percentage = Math.max(0, Math.min(100, candidate));
+        if (!Number.isFinite(Number(update.percentage))) throw new TypeError('percentage must be a finite number');
+        percentage = clampedPercentage(update.percentage);
+      }
+      const cfi = typeof update.cfi === 'string' ? update.cfi : previous.cfi ?? null;
+      const furthest = furthestPosition(previous);
+      if (update.percentage != null && typeof update.cfi === 'string'
+        && (!furthest.cfi || percentage > furthest.percentage)) {
+        furthest.cfi = update.cfi;
+        furthest.percentage = percentage;
       }
       const record = {
-        cfi: typeof update.cfi === 'string' ? update.cfi : previous.cfi ?? null,
+        cfi,
         percentage: Math.round(percentage * 10) / 10,
+        furthestCfi: furthest.cfi,
+        furthestPercentage: Math.round(furthest.percentage * 10_000) / 10_000,
         completed: Boolean(update.completed) || percentage >= 98 || Boolean(previous.completed),
         updatedAt: new Date().toISOString(),
         lastOpenedAt: previous.lastOpenedAt ?? null,
@@ -140,9 +174,12 @@ export class ProgressStore {
     const operation = this.writeQueue.then(async () => {
       const rollbackRecord = this.records[bookId] ?? null;
       const previous = this.get(bookId, bookFingerprint) ?? {};
+      const furthest = furthestPosition(previous);
       const record = {
         cfi: previous.cfi ?? null,
         percentage: previous.percentage ?? 0,
+        furthestCfi: furthest.cfi,
+        furthestPercentage: furthest.percentage,
         completed: Boolean(previous.completed),
         updatedAt: previous.updatedAt ?? null,
         lastOpenedAt: new Date().toISOString(),

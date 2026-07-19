@@ -76,6 +76,11 @@ h1 { margin: 0; font-family: Georgia, "Times New Roman", serif; font-size: clamp
 #location-label { min-width: 38px; color: var(--muted); font-size: .72rem; }
 .progress-track { height: 3px; overflow: hidden; border-radius: 3px; background: var(--paper-deep); }
 .progress-track span { display: block; width: 0; height: 100%; background: var(--accent); transition: width .2s; }
+.furthest-prompt { position: fixed; right: max(14px, env(safe-area-inset-right)); bottom: calc(70px + env(safe-area-inset-bottom)); z-index: 5; display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 28px); padding: 10px 10px 10px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--reader-bg); box-shadow: 0 10px 32px rgba(40,35,28,.2); color: var(--ink); font-size: .78rem; }
+.furthest-prompt[hidden] { display: none; }
+.furthest-prompt > span { min-width: 0; }
+.furthest-prompt button { min-height: 36px; padding: 7px 10px; border: 0; border-radius: 8px; background: var(--accent); color: white; cursor: pointer; font-weight: 700; touch-action: manipulation; white-space: nowrap; }
+.furthest-prompt .furthest-dismiss { width: 32px; min-height: 32px; padding: 0; background: transparent; color: var(--muted); font-size: 1.25rem; }
 .contents-panel, .settings-panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 7; width: min(390px, 88vw); padding: max(22px, env(safe-area-inset-top)) 22px max(30px, env(safe-area-inset-bottom)); overflow: auto; background: var(--reader-bg); box-shadow: -18px 0 50px rgba(40,35,28,.18); transform: translateX(105%); transition: transform .22s ease; }
 .contents-panel.open, .settings-panel.open { transform: translateX(0); }
 .contents-head, .panel-head { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }

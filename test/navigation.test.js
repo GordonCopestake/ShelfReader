@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bookIdFromHash, classifyPageGesture, classifyReaderKey, isInteractiveTarget, isSingleTouchStart, nextProgressRevisionValue } from '../public/navigation.js';
+import { bookIdFromHash, classifyPageGesture, classifyReaderKey, isInteractiveTarget, isSingleTouchStart, nextProgressRevisionValue, shouldOfferFurthestPosition } from '../public/navigation.js';
 
 const gesture = (overrides = {}) => ({
   startX: 160,
@@ -63,4 +63,17 @@ test('page gestures start only when exactly one touch is active', () => {
   assert.equal(isSingleTouchStart({ touches: [{}], changedTouches: [{}] }), true);
   assert.equal(isSingleTouchStart({ touches: [{}, {}], changedTouches: [{}] }), false);
   assert.equal(isSingleTouchStart({ touches: [{}, {}], changedTouches: [{}, {}] }), false);
+});
+
+test('furthest-position offers require a meaningful backward gap', () => {
+  assert.equal(shouldOfferFurthestPosition({
+    cfi: 'current', percentage: 20, furthestCfi: 'furthest', furthestPercentage: 35
+  }), true);
+  assert.equal(shouldOfferFurthestPosition({
+    cfi: 'same', percentage: 20, furthestCfi: 'same', furthestPercentage: 35
+  }), false);
+  assert.equal(shouldOfferFurthestPosition({
+    cfi: 'current', percentage: 34.8, furthestCfi: 'furthest', furthestPercentage: 35
+  }), false);
+  assert.equal(shouldOfferFurthestPosition({ cfi: 'current', percentage: 20 }), false);
 });

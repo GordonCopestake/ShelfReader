@@ -106,7 +106,7 @@ async function dispatchGestureLayerTouch(page, { startX, endX, y }) {
   }, { startX, endX, y });
 }
 
-test('real EPUB pages support taps, swipes, themes, font limits, and reload restoration', { timeout: 45_000 }, async (t) => {
+test('real EPUB pages support interaction, preferences, and furthest-position recovery', { timeout: 45_000 }, async (t) => {
   const executablePath = await chromiumPath();
   if (!executablePath) {
     if (process.env.REQUIRE_BROWSER_TESTS === '1') assert.fail('Chromium is required for stabilization tests');
@@ -207,12 +207,35 @@ test('real EPUB pages support taps, swipes, themes, font limits, and reload rest
     assert.equal(await page.$eval('#font-size-value', (element) => element.value || element.textContent), '250%');
     await page.click('#close-settings');
 
+    const furthestBeforeRewind = await waitForProgress(baseUrl, bookId, (progress) => (
+      progress?.furthestCfi
+      && progress.furthestPercentage >= afterSwipe.percentage - 0.1
+    ));
+    await page.click('#contents-button');
+    await page.waitForFunction(() => document.querySelector('#contents-panel')?.classList.contains('open'));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await page.click('#contents-list button:first-child');
+    const rewound = await waitForProgress(baseUrl, bookId, (progress) => (
+      progress?.cfi
+      && progress.cfi !== afterSwipe.cfi
+      && progress.furthestCfi === furthestBeforeRewind.furthestCfi
+      && progress.percentage < progress.furthestPercentage
+    ));
+    assert.equal(rewound.furthestCfi, furthestBeforeRewind.furthestCfi);
+
     await page.reload({ waitUntil: 'networkidle0' });
     await page.waitForSelector('#viewer iframe');
     await page.waitForFunction(() => document.querySelector('#reader-loading')?.classList.contains('hidden'));
-    const restored = await waitForProgress(baseUrl, bookId, (progress) => Boolean(progress?.cfi));
-    assert.notEqual(restored.cfi, first.cfi);
-    assert.ok(restored.percentage >= afterSwipe.percentage - 2);
+    await page.waitForFunction(() => !document.querySelector('#furthest-prompt')?.hidden);
+    assert.match(await page.$eval('#furthest-prompt-message', (element) => element.textContent), /previously reached \d+%/);
+    await page.click('#jump-to-furthest');
+    const restored = await waitForProgress(baseUrl, bookId, (progress) => (
+      progress?.cfi
+      && progress.cfi !== rewound.cfi
+      && progress.percentage >= progress.furthestPercentage - 0.2
+    ));
+    assert.equal(restored.furthestCfi, furthestBeforeRewind.furthestCfi);
+    assert.equal(await page.$eval('#furthest-prompt', (element) => element.hidden), true);
   } finally {
     await browser.close();
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

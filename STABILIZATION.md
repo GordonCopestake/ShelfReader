@@ -14,6 +14,8 @@ This contract freezes the current feature set while the reader is stabilized. A 
 ## Progress invariants
 
 - The current CFI is eligible for persistence before percentage locations finish generating.
+- Backward navigation or layout reflow can update the current resume CFI without reducing the durable furthest-reached CFI.
+- Opening behind the furthest-reached CFI offers an explicit jump back to that checkpoint.
 - A failed disk write is never acknowledged as durable; retrying the identical revision performs another write.
 - Saves from one page are ordered and idempotent.
 - A save based on an older global position version cannot overwrite another page or device's newer position.

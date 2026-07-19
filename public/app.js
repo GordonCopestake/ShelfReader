@@ -1,4 +1,4 @@
-import { bookIdFromHash, classifyPageGesture, classifyReaderKey, isInteractiveTarget, isSingleTouchStart, nextProgressRevisionValue } from './navigation.js?v=20260718-21';
+import { bookIdFromHash, classifyPageGesture, classifyReaderKey, isInteractiveTarget, isSingleTouchStart, nextProgressRevisionValue, shouldOfferFurthestPosition } from './navigation.js?v=20260719-1';
 
 const THEMES = new Set(['paper', 'sepia', 'dark']);
 const FONTS = new Set(['publisher', 'serif', 'sans']);
@@ -100,6 +100,10 @@ const elements = {
   contentsPanel: document.querySelector('#contents-panel'),
   contentsList: document.querySelector('#contents-list'),
   closeContents: document.querySelector('#close-contents'),
+  furthestPrompt: document.querySelector('#furthest-prompt'),
+  furthestPromptMessage: document.querySelector('#furthest-prompt-message'),
+  jumpToFurthest: document.querySelector('#jump-to-furthest'),
+  dismissFurthest: document.querySelector('#dismiss-furthest'),
   scrim: document.querySelector('#panel-scrim')
 };
 
@@ -122,6 +126,7 @@ const state = {
   resizeTimer: null,
   readerSize: null,
   pendingProgress: new Map(),
+  furthestPosition: null,
   pageTurnLocked: false,
   openVersion: 0,
   theme: THEMES.has(readStorage('reader-theme')) ? readStorage('reader-theme') : 'paper',
@@ -281,6 +286,7 @@ async function closeBook() {
   state.book = null;
   state.locationsReady = false;
   state.activeBook = null;
+  hideFurthestPrompt();
   state.pageTurnLocked = false;
   setPageControlsDisabled(false);
   gestureStart = null;
@@ -299,6 +305,28 @@ async function closeBook() {
       if (elements.readerView.hidden) loadLibrary();
     }));
   }
+}
+
+function hideFurthestPrompt() {
+  state.furthestPosition = null;
+  elements.furthestPrompt.hidden = true;
+}
+
+function offerFurthestPosition(progress) {
+  hideFurthestPrompt();
+  if (!shouldOfferFurthestPosition(progress)) return;
+  state.furthestPosition = {
+    cfi: progress.furthestCfi,
+    percentage: progress.furthestPercentage
+  };
+  elements.furthestPromptMessage.textContent = `You previously reached ${Math.round(progress.furthestPercentage)}%.`;
+  elements.furthestPrompt.hidden = false;
+}
+
+function jumpToFurthestPosition() {
+  const target = state.furthestPosition?.cfi;
+  hideFurthestPrompt();
+  if (target) displayBookTarget(target);
 }
 
 function requestProgressSave(pending, { keepalive = false, signal } = {}) {
@@ -747,6 +775,7 @@ async function openBook(id) {
   elements.loading.classList.remove('hidden');
   elements.loadingSpinner.hidden = false;
   elements.loadingMessage.textContent = 'Preparing pages…';
+  hideFurthestPrompt();
   elements.title.textContent = selected.title;
   elements.author.textContent = '';
   elements.location.textContent = `${Math.round(selected.percentage)}%`;
@@ -798,6 +827,7 @@ async function openBook(id) {
       await state.rendition.display();
     }
     if (openVersion !== state.openVersion) return;
+    offerFurthestPosition(progressResult.progress);
     state.readerSize = { width: elements.viewer.clientWidth, height: elements.viewer.clientHeight };
     scheduleReaderResize(true);
     const openedBook = state.book;
@@ -913,6 +943,8 @@ elements.increaseFontSize.addEventListener('click', () => changeFontSize(10));
 elements.closeSettings.addEventListener('click', closeSettings);
 elements.contents.addEventListener('click', openContents);
 elements.closeContents.addEventListener('click', closeContents);
+elements.jumpToFurthest.addEventListener('click', jumpToFurthestPosition);
+elements.dismissFurthest.addEventListener('click', hideFurthestPrompt);
 elements.scrim.addEventListener('click', closePanels);
 elements.gestureLayer.addEventListener('touchstart', (event) => handleGestureStart(event, null), { passive: true });
 elements.gestureLayer.addEventListener('touchmove', handleGestureMove, { passive: false });

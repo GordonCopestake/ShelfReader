@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#f4efe5">
     <title>Shelf Reader</title>
-    <link rel="stylesheet" href="/styles.css?v=20260718-21">
+    <link rel="stylesheet" href="/styles.css?v=20260719-1">
   </head>
   <body>
     <main id="library-view" class="view">
@@ -66,6 +66,12 @@
         <button id="contents-button" class="reader-action compact" type="button" aria-label="Table of contents" aria-expanded="false" aria-controls="contents-panel">☰</button>
       </footer>
 
+      <div id="furthest-prompt" class="furthest-prompt" role="region" aria-label="Furthest reading position" hidden>
+        <span id="furthest-prompt-message"></span>
+        <button id="jump-to-furthest" type="button">Jump there</button>
+        <button id="dismiss-furthest" class="furthest-dismiss" type="button" aria-label="Dismiss">×</button>
+      </div>
+
       <aside id="contents-panel" class="contents-panel" role="dialog" aria-modal="true" aria-label="Table of contents" aria-hidden="true" inert>
         <div class="contents-head">
           <h2>Contents</h2>
@@ -119,8 +125,8 @@
       </article>
     </template>
 
-    <script src="/vendor/jszip/jszip.min.js?v=20260718-21"></script>
-    <script src="/vendor/epubjs/epub.min.js?v=20260718-21"></script>
-    <script type="module" src="/app.js?v=20260718-21"></script>
+    <script src="/vendor/jszip/jszip.min.js?v=20260719-1"></script>
+    <script src="/vendor/epubjs/epub.min.js?v=20260719-1"></script>
+    <script type="module" src="/app.js?v=20260719-1"></script>
   </body>
 </html>

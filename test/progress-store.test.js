@@ -25,6 +25,51 @@ test('progress persists and completion remains sticky', async () => {
   }
 });
 
+test('furthest position survives backward current-position saves', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'shelf-progress-'));
+  const filename = path.join(root, 'progress.json');
+  try {
+    const store = new ProgressStore(filename);
+    await store.load();
+    await store.set('book', { cfi: 'furthest-cfi', percentage: 62.3456 });
+    await store.set('book', { cfi: 'orientation-reflow-cfi', percentage: 41.2 });
+
+    const progress = store.get('book');
+    assert.equal(progress.cfi, 'orientation-reflow-cfi');
+    assert.equal(progress.percentage, 41.2);
+    assert.equal(progress.furthestCfi, 'furthest-cfi');
+    assert.equal(progress.furthestPercentage, 62.3456);
+
+    const reloaded = new ProgressStore(filename);
+    await reloaded.load();
+    assert.equal(reloaded.get('book').furthestCfi, 'furthest-cfi');
+    assert.equal(reloaded.get('book').furthestPercentage, 62.3456);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('legacy progress seeds its furthest position when opened', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'shelf-progress-'));
+  const filename = path.join(root, 'progress.json');
+  try {
+    await writeFile(filename, JSON.stringify({ book: { cfi: 'legacy-cfi', percentage: 28 } }), 'utf8');
+    const store = new ProgressStore(filename);
+    await store.load();
+    const legacy = store.get('book');
+    assert.equal(legacy.furthestCfi, 'legacy-cfi');
+    assert.equal(legacy.furthestPercentage, 28);
+
+    await store.markOpened('book');
+    const reloaded = new ProgressStore(filename);
+    await reloaded.load();
+    assert.equal(reloaded.get('book').furthestCfi, 'legacy-cfi');
+    assert.equal(reloaded.get('book').furthestPercentage, 28);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('progress percentage is rounded and clamped', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'shelf-progress-'));
   try {
@@ -140,6 +185,8 @@ test('a changed book fingerprint starts with fresh progress', async () => {
     const opened = await store.markOpened('book', 'version-b');
     assert.equal(opened.cfi, null);
     assert.equal(opened.percentage, 0);
+    assert.equal(opened.furthestCfi, null);
+    assert.equal(opened.furthestPercentage, 0);
     assert.equal(opened.completed, false);
     assert.equal(opened.bookFingerprint, 'version-b');
   } finally {
