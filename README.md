@@ -56,3 +56,7 @@ Configuration variables:
 Automatic cover lookup sends a book's ISBN or title and author to Open Library. Searches are rate-limited and cached; the application does not use a general-purpose web image search or send requests directly from the browser.
 
 There is intentionally one shared reading profile. Anyone using this deployment sees and updates the same reading position, which is what enables seamless resume across devices.
+
+## Licence
+
+Shelf Reader is released under the [MIT License](LICENSE). Bundled third-party libraries retain their own licence notices in `public/vendor/`.
