@@ -4,7 +4,7 @@ services:
     container_name: shelf-reader
     restart: unless-stopped
     ports:
-      - "8889:8889"
+      - "${BIND_ADDRESS:-127.0.0.1}:8889:8889"
     environment:
       PORT: "8889"
       BOOKS_DIR: /media/books
