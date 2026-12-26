@@ -10,7 +10,7 @@ The default configuration mounts `/media/books` read-only and publishes the read
 docker compose up -d --build
 ```
 
-Open `http://localhost:8889` or `http://<server-address>:8889`.
+Open `http://localhost:8889`. By default the service listens only on the host loopback address. For access from another device on a trusted private network, set `BIND_ADDRESS` to the Docker host’s private network address in `.env`. The service has no built-in authentication; do not expose it directly to the public internet.
 
 To use a different host folder, create `.env` beside `compose.yaml`:
 
