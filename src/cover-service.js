@@ -28,6 +28,9 @@ export class CoverService {
       candidates = await this.provider.search(book, query);
       await this.store.setCandidates(book.id, candidates);
     }
+    if (!this.lookupEnabled) {
+      candidates = candidates.filter((candidate) => candidate.asset && this.store.asset(candidate.asset));
+    }
     return this.withEmbedded(book, candidates);
   }
 
@@ -78,6 +81,7 @@ export class CoverService {
       const cached = this.store.asset(candidate.asset);
       if (cached) return cached;
     }
+    if (!this.lookupEnabled) throw new Error('Cover candidate is no longer available');
     const key = `${book.id}:${candidateId}`;
     if (this.downloads.has(key)) return this.downloads.get(key);
     const operation = (async () => {

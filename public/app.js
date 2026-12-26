@@ -130,6 +130,7 @@ const state = {
   furthestPosition: null,
   pageTurnLocked: false,
   openVersion: 0,
+  openTimer: null,
   theme: THEMES.has(readStorage('reader-theme')) ? readStorage('reader-theme') : 'paper',
   font: FONTS.has(readStorage('reader-font')) ? readStorage('reader-font') : 'publisher',
   fontSize: Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, Number.parseInt(readStorage('reader-font-size'), 10) || 100))
@@ -289,6 +290,7 @@ function applyReadingPreferences(redisplay = false) {
 
 async function closeBook() {
   state.openVersion += 1;
+  clearTimeout(state.openTimer);
   clearTimeout(state.saveTimer);
   clearTimeout(state.resizeTimer);
   state.resizeTimer = null;
@@ -795,6 +797,16 @@ async function openBook(id) {
   elements.location.textContent = `${Math.round(selected.percentage)}%`;
   elements.readerProgress.style.width = `${selected.percentage}%`;
 
+  function failOpen(error) {
+    if (openVersion !== state.openVersion) return;
+    console.error(error);
+    void closeBook();
+    elements.loading.classList.remove('hidden');
+    elements.loadingSpinner.hidden = true;
+    elements.loadingMessage.textContent = `Unable to open this EPUB. ${error.message} Return to the library and try again.`;
+  }
+
+  state.openTimer = setTimeout(() => failOpen(new Error('Loading timed out.')), 30_000);
   try {
     const [progressResult] = await Promise.all([
       api(`/api/books/${id}/progress`),
@@ -803,7 +815,8 @@ async function openBook(id) {
     ]);
     if (openVersion !== state.openVersion) return;
     state.progressVersions.set(id, progressResult.progress?.positionVersion ?? 0);
-    state.book = ePub(`/api/books/${id}/file?v=${encodeURIComponent(selected.modifiedAt)}`, { openAs: 'epub' });
+    state.book = ePub(`/api/books/${id}/file?v=${encodeURIComponent(selected.fingerprint)}`, { openAs: 'epub' });
+    state.book.on('openFailed', () => failOpen(new Error('Check that the file is a valid EPUB.')));
     const [metadata, navigation] = await Promise.all([
       state.book.loaded.metadata,
       state.book.loaded.navigation
@@ -834,6 +847,7 @@ async function openBook(id) {
       try {
         await state.rendition.display(savedCfi);
       } catch (error) {
+        if (openVersion !== state.openVersion) return;
         console.warn('Could not restore the saved reading position; opening from the beginning', error);
         await state.rendition.display();
       }
@@ -841,6 +855,7 @@ async function openBook(id) {
       await state.rendition.display();
     }
     if (openVersion !== state.openVersion) return;
+    clearTimeout(state.openTimer);
     offerFurthestPosition(progressResult.progress);
     state.readerSize = { width: elements.viewer.clientWidth, height: elements.viewer.clientHeight };
     scheduleReaderResize(true);
@@ -851,10 +866,7 @@ async function openBook(id) {
       updateLocation(state.rendition.currentLocation());
     }).catch((error) => console.error('Could not calculate book locations', error));
   } catch (error) {
-    if (openVersion !== state.openVersion) return;
-    console.error(error);
-    elements.loadingSpinner.hidden = true;
-    elements.loadingMessage.textContent = `Unable to open this EPUB. ${error.message}`;
+    failOpen(error);
   }
 }
 

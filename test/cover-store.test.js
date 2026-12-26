@@ -72,3 +72,23 @@ test('automatic cover lookup is skipped for embedded covers and cached after a m
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('disabled lookup serves only downloaded candidates even with a warm search cache', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'shelf-cover-off-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const store = new CoverStore(path.join(root, 'covers.json'));
+  await store.load();
+  const item = book();
+  await store.syncBooks([item]);
+  const asset = await store.importImage(PNG, { name: 'open-library' });
+  await store.setCandidates(item.id, [{ id: '1', asset }, { id: '2' }]);
+  const provider = { search: t.mock.fn(), download: t.mock.fn() };
+  const service = new CoverService({ store, provider, lookupEnabled: false });
+  assert.deepEqual((await service.candidates(item)).map(({ id }) => id), ['1']);
+  assert.equal((await service.candidateAsset(item, '1')).hash, asset);
+  await assert.rejects(service.candidateAsset(item, '2'), /no longer available/);
+  await assert.rejects(service.select(item, '2'), /no longer available/);
+  assert.deepEqual(await service.candidates(item, 'query'), []);
+  assert.equal(provider.search.mock.callCount(), 0);
+  assert.equal(provider.download.mock.callCount(), 0);
+});

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -122,6 +122,10 @@ test('real EPUB pages support interaction, preferences, and furthest-position re
   const dataDirectory = path.join(root, 'data');
   await mkdir(booksDirectory);
   await createFixture(path.join(booksDirectory, 'Browser_Test.epub'));
+  const timestamp = new Date('2026-01-01T00:00:00Z');
+  const filename = path.join(booksDirectory, 'Browser_Test.epub');
+  await utimes(filename, timestamp, timestamp);
+  process.env.COVER_LOOKUP = 'off';
   process.env.BOOKS_DIR = booksDirectory;
   process.env.DATA_DIR = dataDirectory;
   const { app } = await import(`../src/server.js?browser=${Date.now()}`);
@@ -146,7 +150,8 @@ test('real EPUB pages support interaction, preferences, and furthest-position re
       if (request.isNavigationRequest() && request.url().includes('/OEBPS/')) escapedNavigationRequests.push(request.url());
     });
     await page.goto(baseUrl, { waitUntil: 'networkidle0' });
-    const bookId = (await (await fetch(`${baseUrl}/api/books`)).json()).books[0].id;
+    const original = (await (await fetch(`${baseUrl}/api/books`)).json()).books[0];
+    const bookId = original.id;
     await page.waitForFunction(() => document.querySelector('.book-cover-image')?.naturalWidth > 0);
     await page.click('.book-menu-button');
     await page.click('[data-cover-action="remove"]');
@@ -248,6 +253,22 @@ test('real EPUB pages support interaction, preferences, and furthest-position re
     ));
     assert.equal(restored.furthestCfi, furthestBeforeRewind.furthestCfi);
     assert.equal(await page.$eval('#furthest-prompt', (element) => element.hidden), true);
+
+    await page.click('#back-button');
+    await page.waitForSelector('.book-open', { visible: true });
+    await writeFile(filename, 'damaged EPUB');
+    await utimes(filename, timestamp, timestamp);
+    const replacement = (await (await fetch(`${baseUrl}/api/books?refresh=1`)).json()).books[0];
+    assert.equal(replacement.modifiedAt, original.modifiedAt);
+    assert.notEqual(replacement.fingerprint, original.fingerprint);
+    await page.reload({ waitUntil: 'networkidle0' });
+    const download = page.waitForRequest((request) => request.url().includes('/file?v='), { timeout: 5000 });
+    await page.click('.book-open');
+    assert.equal(new URL((await download).url()).searchParams.get('v'), replacement.fingerprint);
+    await page.waitForFunction(() => document.querySelector('#reader-spinner').hidden, { timeout: 5000 });
+    assert.match(await page.$eval('#reader-loading-message', (el) => el.textContent), /Unable to open this EPUB/);
+    await page.click('#back-button');
+    await page.waitForSelector('.book-open', { visible: true });
   } finally {
     await browser.close();
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

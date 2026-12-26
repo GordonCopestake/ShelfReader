@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { bookFingerprint, bookId, bookStatus, scanLibrary, sortLibraryBooks, titleFromFilename } from '../src/library.js';
+import { bookFingerprint, bookId, bookStatus, releaseEmbeddedCovers, scanLibrary, sortLibraryBooks, titleFromFilename } from '../src/library.js';
 
 test('titleFromFilename makes a readable fallback title', () => {
   assert.equal(titleFromFilename('The_Great.Book - Author.epub'), 'The Great Book — Author');
@@ -90,4 +90,32 @@ test('library ordering prioritizes reading, then unread, then read books', () =>
     'Finished'
   ]);
   assert.equal(books[0].title, 'Older unread');
+});
+
+test('scan releases imported cover bytes and evicts removed files from both caches', async () => {
+  const root = '/cache-test';
+  let present = true;
+  let hashes = 0;
+  let inspections = 0;
+  const filesystem = {
+    readdir: async () => present ? [{ name: 'book.epub', isDirectory: () => false, isFile: () => true }] : [],
+    stat: async () => ({ size: 42, mtime: new Date(0) }),
+    fingerprint: async () => { hashes++; return 'same-content'; },
+    inspect: async () => {
+      inspections++;
+      return { title: 'Cached', embeddedCover: { bytes: Buffer.from('image') } };
+    }
+  };
+  const books = await scanLibrary(root, filesystem);
+  assert.ok(books[0].embeddedCover.bytes);
+  releaseEmbeddedCovers(books);
+  const [cached] = await scanLibrary(root, filesystem);
+  assert.equal(cached.embeddedCover, null);
+  assert.equal(cached.title, 'Cached');
+  assert.deepEqual([hashes, inspections], [1, 1]);
+  present = false;
+  await scanLibrary(root, filesystem);
+  present = true;
+  await scanLibrary(root, filesystem);
+  assert.deepEqual([hashes, inspections], [2, 2]);
 });

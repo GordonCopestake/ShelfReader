@@ -1,7 +1,7 @@
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bookStatus, scanLibrary, sortLibraryBooks } from './library.js';
+import { bookStatus, releaseEmbeddedCovers, scanLibrary, sortLibraryBooks } from './library.js';
 import { ProgressConflictError, ProgressStore } from './progress-store.js';
 import { CoverStore } from './cover-store.js';
 import { CoverService } from './cover-service.js';
@@ -49,6 +49,7 @@ export function createLibraryLoader(scan, ttlMs = 10_000) {
 const library = createLibraryLoader(async () => {
   const books = await scanLibrary(booksDirectory);
   await coverService.syncLibrary(books);
+  releaseEmbeddedCovers(books);
   return books;
 });
 

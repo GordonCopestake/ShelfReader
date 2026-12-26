@@ -8,6 +8,16 @@ const MAX_SCAN_CONCURRENCY = 8;
 const fingerprintCache = new Map();
 const inspectionCache = new Map();
 
+// Once the cover store owns the image, keep only lightweight catalog metadata.
+export function releaseEmbeddedCovers(books) {
+  for (const book of books) {
+    const cached = inspectionCache.get(book.absolutePath);
+    if (cached?.fingerprint === book.fingerprint && cached.catalog.embeddedCover) {
+      cached.catalog = { ...cached.catalog, embeddedCover: null };
+    }
+  }
+}
+
 export function bookId(relativePath) {
   return createHash('sha256').update(relativePath).digest('hex').slice(0, 24);
 }
@@ -145,8 +155,16 @@ export async function scanLibrary(root, filesystem = { readdir, stat, fingerprin
   try {
     await walk(root, books, filesystem);
   } catch (error) {
-    if (error.code === 'ENOENT') return [];
-    throw error;
+    if (error.code !== 'ENOENT') throw error;
+    books.length = 0;
+  }
+  const present = new Set(books.map((book) => book.absolutePath));
+  const prefix = path.join(root, path.sep);
+  for (const filename of fingerprintCache.keys()) {
+    if (filename.startsWith(prefix) && !present.has(filename)) {
+      fingerprintCache.delete(filename);
+      inspectionCache.delete(filename);
+    }
   }
   return books.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }));
 }
